@@ -14,3 +14,7 @@ measure.py
 test_function.ps1
 icon-preview.png
 /testdata/
+
+# 本地读取推送令牌的临时文件，绝不入库
+.cred_read.py
+.cred_token
