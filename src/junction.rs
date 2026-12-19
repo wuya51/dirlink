@@ -18,7 +18,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileAttributesW, RemoveDirectoryW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -74,11 +74,15 @@ pub fn is_reparse_point(path: &Path) -> bool {
 /// 只接受 IO_REPARSE_TAG_MOUNT_POINT，其它类型（符号链接/OneDrive 占位等）一律拒绝。
 pub fn read_target(link: &Path) -> Result<PathBuf, String> {
     let wide = to_wstring(link);
+    // 只需读重解析点元数据：0 访问权限即可完成 FSCTL_GET_REPARSE_POINT，
+    // 且共享模式必须包含 FILE_SHARE_DELETE。
+    // 之前用 GENERIC_READ 且不允许共享删除，链接被其它程序占用（或带待删除标记）时
+    // CreateFileW 会返回错误码 5（拒绝访问），导致列表可见但点「删除链接」失败。
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
@@ -86,7 +90,7 @@ pub fn read_target(link: &Path) -> Result<PathBuf, String> {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return Err(format!("无法打开联接点：{}", last_error()));
+        return Err(format!("无法打开联接点（可能被占用或权限不足）：{}", last_error()));
     }
 
     // 缓冲区：头部 8 + 挂载点固定 8 + 路径最多 32767 WCHAR。
@@ -151,15 +155,20 @@ pub fn create(link: &Path, target: &Path) -> Result<(), String> {
     }
 
     // 组装 NT 设备路径 \??\C:\...（Junction 必须用此格式）。
+    // 两段名字都要以 UTF-16 NUL 结尾；长度字段不含结尾 NUL，
+    // 且 SubstituteName 与 PrintName 之间要留出结尾 NUL 的 2 字节。
+    // 缺少结尾 NUL 时 FSCTL_SET_REPARSE_POINT 会以错误码 4392（重解析点缓冲区数据无效）拒绝。
     let target_nt = format!("\\??\\{}", target.display());
-    let mut sub: Vec<u16> = target_nt.encode_utf16().collect();
+    let sub: Vec<u16> = target_nt.encode_utf16().collect();
     let sub_bytes = sub.len() * 2;
     let print = target.display().to_string();
-    let mut prn: Vec<u16> = print.encode_utf16().collect();
+    let prn: Vec<u16> = print.encode_utf16().collect();
     let prn_bytes = prn.len() * 2;
+    let print_offset = sub_bytes + 2;
 
-    // 头部 8 + 固定字段 8 + 两段路径。
-    let total = 16 + sub_bytes + prn_bytes;
+    // 头部 8 + 固定字段 8 + SubstituteName + NUL(2) + PrintName + NUL(2)。
+    // buf 初始化为全 0，两处结尾 NUL 自然就位。
+    let total = 16 + print_offset + prn_bytes + 2;
     let mut buf = vec![0u8; total];
     unsafe {
         let p = buf.as_mut_ptr() as *mut ReparseDataBuffer;
@@ -167,13 +176,13 @@ pub fn create(link: &Path, target: &Path) -> Result<(), String> {
         (*p).reparse_data_length = (total - 8) as u16;
         (*p).substitute_name_offset = 0;
         (*p).substitute_name_length = sub_bytes as u16;
-        (*p).print_name_offset = sub_bytes as u16;
+        (*p).print_name_offset = print_offset as u16;
         (*p).print_name_length = prn_bytes as u16;
         let base = buf.as_mut_ptr().add(16);
-        std::ptr::copy_nonoverlapping(sub.as_mut_ptr() as *const u8, base, sub_bytes);
+        std::ptr::copy_nonoverlapping(sub.as_ptr() as *const u8, base, sub_bytes);
         std::ptr::copy_nonoverlapping(
-            prn.as_mut_ptr() as *const u8,
-            base.add(sub_bytes),
+            prn.as_ptr() as *const u8,
+            base.add(print_offset),
             prn_bytes,
         );
     }
@@ -225,7 +234,16 @@ pub fn remove(link: &Path) -> Result<PathBuf, String> {
     let target = read_target(link)?; // 校验 tag 必须是 MountPoint
     let link_w = to_wstring(link);
     if unsafe { RemoveDirectoryW(link_w.as_ptr()) } == 0 {
-        return Err(format!("删除链接点失败：{}", last_error()));
+        let code = unsafe { GetLastError() };
+        let msg = match code {
+            5 | 32 => format!(
+                "无法删除链接：链接正被程序占用或受系统保护（Windows 错误码 {code}）。\
+                 请先关闭使用该链接的程序；若仍是系统保护目录，需要管理员权限。"
+            ),
+            145 => "该目录不是空的目录联接，已中止删除以防误删数据。".to_string(),
+            _ => format!("删除链接点失败：Windows 错误码 {code}"),
+        };
+        return Err(msg);
     }
     Ok(target)
 }

@@ -307,7 +307,13 @@ impl App {
                     }
                 }
             }
-            items.sort_by(|a, b| a.link.cmp(&b.link));
+            // 绿色（目标存在、链接有效）永远排在红色（目标丢失或非 Junction）之上；
+            // 同色内仍按路径排序，保证列表稳定。
+            items.sort_by(|a, b| {
+                b.target_exists
+                    .cmp(&a.target_exists)
+                    .then_with(|| a.link.cmp(&b.link))
+            });
             let _ = tx.send(items);
         });
     }
@@ -420,13 +426,20 @@ impl eframe::App for App {
             });
             ui.add_space(9.0);
 
-            // 所有卡片共用同一坐标系：不用任何 ScrollArea，避免滚动条宽度造成
-            // 内容区左右不对称。窗口已足够大，内容放得下。
-            let content_w = ui.available_width();
-            match self.tab {
-                Tab::Create => self.render_create(ui, &t, content_w),
-                Tab::Manage => self.render_manage(ui, &t, content_w),
-            }
+            let tab = self.tab;
+            // 统一纵向滚动：内容超出窗口高度（小尺寸窗口）时出现滚动条，
+            // 「开始迁移」与进度区位于风险说明之前，首屏即可操作。
+            egui::ScrollArea::vertical()
+                .id_salt("main_content_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let content_w = ui.available_width();
+                    match tab {
+                        Tab::Create => self.render_create(ui, &t, content_w),
+                        Tab::Manage => self.render_manage(ui, &t, content_w),
+                    }
+                    ui.add_space(8.0);
+                });
         });
 
         self.render_dialogs(ctx, &t);
@@ -447,114 +460,73 @@ impl App {
         });
         ui.add_space(9.0);
 
-        // 不再用内层 ScrollArea：不同滚动区各有各的 available_width（差的正是滚动条宽度），
-        // 会让区内/区外卡片右边缘对不齐。所有卡片直接堆在同一个坐标系，边距自然一致。
-        {
-            // ── 步骤 1：源目录 ──
-            card(ui, t, content_w, t.surface, |ui| {
-                step_header(ui, t, "1", "源目录", "要搬走的软件文件夹");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let browse_w = 66.0;
-                    // 基于统一宽度派生，额外留 16px 吸收输入框内部 padding 与按钮最小宽度造成的溢出，
-                    // 避免把卡片右侧撑破导致右边距变小。
-                    let w = (content_w - 28.0 - 16.0 - browse_w - ui.spacing().item_spacing.x).max(100.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.source)
-                            .desired_width(w)
-                            .hint_text("例如 C:\\Users\\me\\AppData\\Local\\SomeApp"),
-                    );
-                    if ui.add_sized([browse_w, 22.0], egui::Button::new("浏览…")).clicked() {
-                        if let Some(p) = pick_folder() { self.source = p; self.risk_report = None; }
-                    }
-                });
-                ui.label(egui::RichText::new("规格：本机 NTFS 固定磁盘上的具体子文件夹；不能是磁盘根目录或系统目录。").color(t.muted).size(11.0));
-                if let Some(e) = &self.source_error {
-                    ui.label(egui::RichText::new(format!("✕ {e}")).color(t.bad).size(11.5).strong());
+        // ── 步骤 1：源目录 ──
+        card(ui, t, content_w, t.surface, |ui| {
+            step_header(ui, t, "1", "源目录", "要搬走的软件文件夹");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let browse_w = 66.0;
+                // 基于统一宽度派生，额外留 16px 吸收输入框内部 padding 与按钮最小宽度造成的溢出，
+                // 避免把卡片右侧撑破导致右边距变小。
+                let w = (content_w - 28.0 - 16.0 - browse_w - ui.spacing().item_spacing.x).max(100.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.source)
+                        .desired_width(w)
+                        .hint_text("例如 C:\\Users\\me\\AppData\\Local\\SomeApp"),
+                );
+                if ui.add_sized([browse_w, 22.0], egui::Button::new("浏览…")).clicked() {
+                    if let Some(p) = pick_folder() { self.source = p; self.risk_report = None; }
                 }
             });
+            ui.label(egui::RichText::new("规格：本机 NTFS 固定磁盘上的具体子文件夹；不能是磁盘根目录或系统目录。").color(t.muted).size(11.0));
+            if let Some(e) = &self.source_error {
+                ui.label(egui::RichText::new(format!("✕ {e}")).color(t.bad).size(11.5).strong());
+            }
+        });
+        ui.add_space(9.0);
+
+        // ── 步骤 2：目标位置 ──
+        card(ui, t, content_w, t.surface, |ui| {
+            step_header(ui, t, "2", "目标位置", "数据要搬到的空文件夹");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let browse_w = 66.0;
+                let w = (content_w - 28.0 - 16.0 - browse_w - ui.spacing().item_spacing.x).max(100.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.target)
+                        .desired_width(w)
+                        .hint_text("例如 D:\\Moved\\SomeApp"),
+                );
+                if ui.add_sized([browse_w, 22.0], egui::Button::new("浏览…")).clicked() {
+                    if let Some(p) = pick_folder() { self.target = p; }
+                }
+            });
+            ui.label(egui::RichText::new("规格：本机 NTFS 固定磁盘上尚不存在的空位置；不能是磁盘根目录或系统目录。").color(t.muted).size(11.0));
+            if let Some(e) = &self.target_error {
+                ui.label(egui::RichText::new(format!("✕ {e}")).color(t.bad).size(11.5).strong());
+            }
+        });
+
+        // ── 进度区（位于操作按钮上方，迁移中第一时间可见）──
+        if let Some(p) = &self.progress {
             ui.add_space(9.0);
-
-            // ── 步骤 2：目标位置 ──
             card(ui, t, content_w, t.surface, |ui| {
-                step_header(ui, t, "2", "目标位置", "数据要搬到的空文件夹");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let browse_w = 66.0;
-                    let w = (content_w - 28.0 - 16.0 - browse_w - ui.spacing().item_spacing.x).max(100.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.target)
-                            .desired_width(w)
-                            .hint_text("例如 D:\\Moved\\SomeApp"),
-                    );
-                    if ui.add_sized([browse_w, 22.0], egui::Button::new("浏览…")).clicked() {
-                        if let Some(p) = pick_folder() { self.target = p; }
-                    }
-                });
-                ui.label(egui::RichText::new("规格：本机 NTFS 固定磁盘上尚不存在的空位置；不能是磁盘根目录或系统目录。").color(t.muted).size(11.0));
-                if let Some(e) = &self.target_error {
-                    ui.label(egui::RichText::new(format!("✕ {e}")).color(t.bad).size(11.5).strong());
+                ui.label(egui::RichText::new(p.phase.label()).strong().color(t.accent));
+                let frac = if p.bytes_total > 0 { p.bytes_done as f32 / p.bytes_total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(frac).show_percentage().text(format!(
+                    "{}/{} 个文件 · {}/{}",
+                    p.files_done, p.files_total, fmt_size(p.bytes_done), fmt_size(p.bytes_total)
+                )));
+                ui.label(egui::RichText::new(format!("当前：{}", p.current_file)).color(t.muted));
+                if !matches!(p.phase, Phase::Done | Phase::Failed(_)) {
+                    let eta = p.eta_secs.map(|s| format!("剩余约 {} 秒", s)).unwrap_or_else(|| "计算中…".into());
+                    ui.label(egui::RichText::new(format!("速度 {}/s · {}", fmt_size(p.speed as u64), eta)).color(t.muted));
                 }
             });
-
-            // ── 风险提示（填了源目录才出现）──
-            let source_path = PathBuf::from(self.source.trim());
-            if !self.source.trim().is_empty() {
-                ui.add_space(9.0);
-                let report = risk::analyze(&source_path);
-                let (color, label) = match report.level {
-                    risk::RiskLevel::Danger => (t.bad, "高风险 · 强烈不建议"),
-                    risk::RiskLevel::Caution => (t.warn, "需注意 · 请先确认"),
-                    risk::RiskLevel::Safe => (t.ok, "较安全"),
-                };
-                card(ui, t, content_w, t.surface, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("●").color(color).size(10.0));
-                        ui.label(egui::RichText::new("风险提示").strong().size(13.0).color(t.text));
-                        ui.label(egui::RichText::new(label).strong().size(12.0).color(color));
-                    });
-                    ui.add_space(4.0);
-                    for reason in &report.reasons {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("•").color(color));
-                            ui.label(egui::RichText::new(reason).color(t.text));
-                        });
-                    }
-                    ui.add_space(5.0);
-                    ui.separator();
-                    ui.add_space(3.0);
-                    ui.label(egui::RichText::new("通用风险条款（请务必阅读）").strong().size(11.5).color(t.muted));
-                    for w in risk::GENERAL_WARNINGS {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("•").color(t.muted));
-                            ui.label(egui::RichText::new(*w).color(t.muted));
-                        });
-                    }
-                });
-            }
-
-            // ── 进度区 ──
-            if let Some(p) = &self.progress {
-                ui.add_space(9.0);
-                card(ui, t, content_w, t.surface, |ui| {
-                    ui.label(egui::RichText::new(p.phase.label()).strong().color(t.accent));
-                    let frac = if p.bytes_total > 0 { p.bytes_done as f32 / p.bytes_total as f32 } else { 0.0 };
-                    ui.add(egui::ProgressBar::new(frac).show_percentage().text(format!(
-                        "{}/{} 个文件 · {}/{}",
-                        p.files_done, p.files_total, fmt_size(p.bytes_done), fmt_size(p.bytes_total)
-                    )));
-                    ui.label(egui::RichText::new(format!("当前：{}", p.current_file)).color(t.muted));
-                    if !matches!(p.phase, Phase::Done | Phase::Failed(_)) {
-                        let eta = p.eta_secs.map(|s| format!("剩余约 {} 秒", s)).unwrap_or_else(|| "计算中…".into());
-                        ui.label(egui::RichText::new(format!("速度 {}/s · {}", fmt_size(p.speed as u64), eta)).color(t.muted));
-                    }
-                });
-            }
-            ui.add_space(2.0);
         }
 
-        // ── 底部固定操作栏：主按钮居中，提示紧跟其下 ──
-        ui.add_space(6.0);
+        // ── 底部操作栏：主按钮居中，提示紧跟其下（风险说明移至最下方，不再挤占首屏）──
+        ui.add_space(9.0);
         card(ui, t, content_w, t.surface, |ui| {
             ui.vertical_centered(|ui| {
                 let filled = !self.source.trim().is_empty() && !self.target.trim().is_empty();
@@ -594,7 +566,43 @@ impl App {
             });
         });
 
-        // ── 常驻风险须知：填满空白区，未填路径时也能看到关键风险 ──
+        // ── 风险提示（放在操作栏最下方，窗口较矮时通过滚动查看）──
+        let source_path = PathBuf::from(self.source.trim());
+        if !self.source.trim().is_empty() {
+            ui.add_space(9.0);
+            let report = risk::analyze(&source_path);
+            let (color, label) = match report.level {
+                risk::RiskLevel::Danger => (t.bad, "高风险 · 强烈不建议"),
+                risk::RiskLevel::Caution => (t.warn, "需注意 · 请先确认"),
+                risk::RiskLevel::Safe => (t.ok, "较安全"),
+            };
+            card(ui, t, content_w, t.surface, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("●").color(color).size(10.0));
+                    ui.label(egui::RichText::new("风险提示").strong().size(13.0).color(t.text));
+                    ui.label(egui::RichText::new(label).strong().size(12.0).color(color));
+                });
+                ui.add_space(4.0);
+                for reason in &report.reasons {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("•").color(color));
+                        ui.label(egui::RichText::new(reason).color(t.text));
+                    });
+                }
+                ui.add_space(5.0);
+                ui.separator();
+                ui.add_space(3.0);
+                ui.label(egui::RichText::new("通用风险条款（请务必阅读）").strong().size(11.5).color(t.muted));
+                for w in risk::GENERAL_WARNINGS {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("•").color(t.muted));
+                        ui.label(egui::RichText::new(*w).color(t.muted));
+                    });
+                }
+            });
+        }
+
+        // ── 常驻风险须知：位于页面最底部 ──
         ui.add_space(9.0);
         card(ui, t, content_w, t.surface, |ui| {
             ui.label(egui::RichText::new("⚠ 使用前必读").strong().size(13.0).color(t.warn));
@@ -626,7 +634,7 @@ impl App {
         });
         ui.add_space(9.0);
 
-        // 同样不用内层 ScrollArea，和顶部说明条共用同一坐标系，保证左右边距一致。
+        // 沿用外层统一滚动区与同一内容宽度坐标系，保证左右边距对称。
         {
             // ── 扫描输入卡片 ──
             card(ui, t, content_w, t.surface, |ui| {
@@ -816,7 +824,7 @@ impl App {
                     }
                     Dialog::About => {
                         ui.label(egui::RichText::new("DirLink · 目录联接管理").strong().size(16.0).color(t.accent));
-                        ui.label(egui::RichText::new("版本 1.0.0").color(t.muted));
+                        ui.label(egui::RichText::new("版本 1.0.1").color(t.muted));
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("用 Windows 原生目录联接（Junction）把软件目录搬到其它磁盘，原位自动变成链接，软件无感知。").color(t.text));
                         ui.label(egui::RichText::new("迁移前检测占用进程与软件风险，删除链接绝不触碰目标数据。").color(t.text));

@@ -1,1 +1,28 @@
+#pragma code_page(65001)
 1 ICON "dirlink.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404b0"
+    BEGIN
+      VALUE "CompanyName", "wuya51"
+      VALUE "FileDescription", "DirLink 目录联接管理"
+      VALUE "FileVersion", "1.0.1"
+      VALUE "InternalName", "dirlink"
+      VALUE "LegalCopyright", "MIT License"
+      VALUE "OriginalFilename", "dirlink.exe"
+      VALUE "ProductName", "DirLink"
+      VALUE "ProductVersion", "1.0.1"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x804, 1200
+  END
+END

@@ -56,8 +56,9 @@ fn main() {
     assert_eq!(fs::read_to_string(src.join("sub").join("b.txt")).unwrap(), "world-dirlink");
     println!("[4] 数据完整（经链接读取正常）");
 
-    // 安全删除链接：目标数据必须保留
-    let removed = junction::remove(&src).expect("删除链接应成功");
+    // 安全删除链接：即使目标里的文件正被打开占用，也只删链接，目标数据必须保留
+    let _held = fs::File::open(dst.join("a.txt")).unwrap();
+    let removed = junction::remove(&src).expect("删除链接应成功（目标文件被占用时也应可删链接）");
     assert_eq!(removed, dst);
     assert!(!junction::exists(&src), "链接应被删除");
     assert!(fs::read_to_string(dst.join("a.txt")).unwrap() == "hello-dirlink", "目标数据必须保留");
