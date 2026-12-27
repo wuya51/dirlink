@@ -35,7 +35,7 @@ C 盘满了，某个软件的缓存/数据目录特别大，想搬到 D 盘，�
 
 ## 下载
 
-到 [Releases](https://github.com/wuya51/dirlink/releases) 下载 `dirlink-v1.0.1.exe`。当前版本 v1.0.1。
+到 [Releases](https://github.com/wuya51/dirlink/releases) 下载 `dirlink-v1.0.2.exe`。当前版本 v1.0.2。
 
 > 迁移涉及系统级目录操作，建议以管理员身份运行，避免权限不足。
 
@@ -58,6 +58,12 @@ C 盘满了，某个软件的缓存/数据目录特别大，想搬到 D 盘，�
 - 本工具只做目录联接，不涉及注册表改写；软件是否兼容最终取决于软件自身。
 
 ## 更新记录
+
+### v1.0.2（2026-12-27）
+
+- 修复进程占用检测静默失效：之前先把整个目录注册给 Windows Restart Manager，在本机 `RmGetList` 会返回 `ERROR_ACCESS_DENIED(5)` 被当成「无占用」，导致迁移时删源文件被拒绝访问（os error 5）。
+- 改为先用 `CreateFileW(DELETE)` 快速探测无法删除的文件，再只把锁定文件按批交给 Restart Manager 反查占用进程；所有 API 返回码显式检查，检测受限时如实提示，不再吞掉错误。
+- 源目录清理失败时附带卡住的文件名，不再只报裸 `os error 5`。
 
 ### v1.0.1（2026-12-19）
 

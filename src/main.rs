@@ -841,7 +841,7 @@ impl App {
                     }
                     Dialog::About => {
                         ui.label(egui::RichText::new("DirLink · 目录联接管理").strong().size(16.0).color(t.accent));
-                        ui.label(egui::RichText::new("版本 1.0.1").color(t.muted));
+                        ui.label(egui::RichText::new("版本 1.0.2").color(t.muted));
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("用 Windows 原生目录联接（Junction）把软件目录搬到其它磁盘，原位自动变成链接，软件无感知。").color(t.text));
                         ui.label(egui::RichText::new("迁移前检测占用进程与软件风险，删除链接绝不触碰目标数据。").color(t.text));
