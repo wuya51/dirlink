@@ -19,6 +19,7 @@ use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Storage::FileSystem::{GetVolumePathNameW, MoveFileExW, MOVEFILE_REPLACE_EXISTING};
 
 use crate::junction;
+use crate::processes;
 
 #[derive(Clone, Debug)]
 pub enum Phase {
@@ -198,7 +199,15 @@ pub fn start(task: MigrateTask, tx: Sender<Progress>) {
         if cross {
             emit(&tx, Phase::RemoveSource, ft, ft, bt, bt, "清理源目录…", t0);
             if let Err(e) = fs::remove_dir_all(&task.source) {
-                emit(&tx, Phase::Failed(format!("源目录清理失败（数据已安全在目标）：{e}")), ft, ft, bt, bt, "", t0);
+                let locked = processes::find_locked_files(&task.source);
+                let hint = if locked.is_empty() {
+                    String::new()
+                } else {
+                    let shown: Vec<String> = locked.iter().take(3).map(|p| p.display().to_string()).collect();
+                    let more = if locked.len() > 3 { format!(" 等 {} 项", locked.len()) } else { String::new() };
+                    format!("；被占用或拒绝删除：{}{}", shown.join("、"), more)
+                };
+                emit(&tx, Phase::Failed(format!("源目录清理失败（数据已安全在目标）：{e}{hint}")), ft, ft, bt, bt, "", t0);
                 return;
             }
         }

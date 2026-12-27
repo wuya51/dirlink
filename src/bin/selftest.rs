@@ -4,7 +4,13 @@
 #[path = "../junction.rs"]
 mod junction;
 #[path = "../migrate.rs"]
+#[allow(dead_code)]
 mod migrate;
+// selftest 只跑迁移端到端流程；migrate.rs 依赖 processes::find_locked_files，
+// 其余检测接口不参与自测，允许未使用以避免噪音警告。
+#[path = "../processes.rs"]
+#[allow(dead_code)]
+mod processes;
 #[path = "../validate.rs"]
 mod validate;
 

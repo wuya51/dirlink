@@ -169,9 +169,9 @@ struct LinkItem {
 #[derive(Clone)]
 enum Dialog {
     /// 风险确认：列出风险条款 + 强制勾选
-    ConfirmMigrate { source: PathBuf, target: PathBuf, risk: risk::RiskReport, acknowledged: bool, force_close: bool, occupants: Vec<OccupyingProcess> },
-    /// 发现占用进程：提示先手动关闭，强制关闭为非默认选项
-    Occupied { source: PathBuf, target: PathBuf, risk: risk::RiskReport, occupants: Vec<OccupyingProcess>, force_close: bool },
+    ConfirmMigrate { source: PathBuf, target: PathBuf, risk: risk::RiskReport, acknowledged: bool, force_close: bool, occupants: Vec<OccupyingProcess>, warning: Option<String> },
+    /// 发现锁定文件或占用进程：提示先手动关闭，强制关闭为非默认选项
+    Occupied { source: PathBuf, target: PathBuf, risk: risk::RiskReport, occupants: Vec<OccupyingProcess>, locked_files: Vec<PathBuf>, warning: Option<String>, force_close: bool },
     ConfirmRemove { link: PathBuf, target: String },
     Result { ok: bool, message: String },
     About,
@@ -323,7 +323,7 @@ impl App {
         if !self.scan_root.trim().is_empty() { self.start_scan(); }
     }
 
-    /// 发起迁移：先检测占用进程。
+    /// 发起迁移：先检测锁定文件与占用进程。
     fn request_migrate(&mut self) {
         let source = PathBuf::from(self.source.trim());
         let target = PathBuf::from(self.target.trim());
@@ -332,14 +332,22 @@ impl App {
             return;
         }
         let risk = risk::analyze(&source);
-        let occupants = processes::find_occupants(&source);
-        if occupants.is_empty() {
+        self.show_occupancy_dialog(source, target, risk, false);
+    }
+
+    /// 按占用检测结果决定弹确认窗还是占用提示窗；检测受限时保留提示不吞错。
+    fn show_occupancy_dialog(&mut self, source: PathBuf, target: PathBuf, risk: risk::RiskReport, force_close: bool) {
+        let occ = processes::inspect(&source);
+        if occ.locked_files.is_empty() {
             self.dialog = Some(Dialog::ConfirmMigrate {
-                source, target, risk, acknowledged: false, force_close: false, occupants: Vec::new(),
+                source, target, risk, acknowledged: false, force_close,
+                occupants: Vec::new(), warning: occ.error,
             });
         } else {
-            // 有进程占用：默认要求用户自己关闭，强制关闭需显式勾选
-            self.dialog = Some(Dialog::Occupied { source, target, risk, occupants, force_close: false });
+            self.dialog = Some(Dialog::Occupied {
+                source, target, risk, occupants: occ.processes,
+                locked_files: occ.locked_files, warning: occ.error, force_close,
+            });
         }
     }
 
@@ -728,7 +736,7 @@ impl App {
                 ui.set_max_width(620.0);
                 ui.add_space(4.0);
                 match &dialog {
-                    Dialog::ConfirmMigrate { source, target, risk, acknowledged, force_close, occupants } => {
+                    Dialog::ConfirmMigrate { source, target, risk, acknowledged, force_close, occupants, warning } => {
                         ui.label(egui::RichText::new("请确认以下信息：").strong().color(t.text));
                         ui.label(egui::RichText::new(format!("源目录：{}", source.display())).color(t.text));
                         ui.label(egui::RichText::new(format!("目标位置：{}", target.display())).color(t.text));
@@ -739,6 +747,10 @@ impl App {
                             risk::RiskLevel::Safe => t.ok,
                         };
                         ui.label(egui::RichText::new(format!("风险等级：{}", risk.level.label())).strong().color(level_color));
+                        if let Some(w) = warning {
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(w.as_str()).color(t.warn));
+                        }
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("我已阅读并理解上述风险，确认继续").color(t.text));
                         // 勾选框状态用可变副本，见下方处理
@@ -763,17 +775,32 @@ impl App {
                             *a = ack; *f = fc;
                         }
                     }
-                    Dialog::Occupied { source, target, risk, occupants, force_close } => {
-                        ui.label(egui::RichText::new("以下程序正在使用源目录中的文件：").strong().color(t.warn));
+                    Dialog::Occupied { source, target, risk, occupants, locked_files, warning, force_close } => {
+                        ui.label(egui::RichText::new("源目录中有文件正被占用或无法删除：").strong().color(t.warn));
                         ui.add_space(4.0);
-                        for p in occupants {
-                            ui.label(egui::RichText::new(format!("• {} (PID {})", p.name, p.pid)).color(t.text));
+                        if !occupants.is_empty() {
+                            ui.label(egui::RichText::new("占用进程：").strong().color(t.text));
+                            for p in occupants {
+                                ui.label(egui::RichText::new(format!("• {} (PID {})", p.name, p.pid)).color(t.text));
+                            }
+                        }
+                        ui.label(egui::RichText::new("无法删除的文件：").strong().color(t.text));
+                        for p in locked_files.iter().take(5) {
+                            ui.label(egui::RichText::new(format!("• {}", p.display())).color(t.text));
+                        }
+                        if locked_files.len() > 5 {
+                            ui.label(egui::RichText::new(format!("… 另有 {} 项", locked_files.len() - 5)).color(t.muted));
+                        }
+                        if let Some(w) = warning {
+                            ui.label(egui::RichText::new(w.as_str()).color(t.warn));
                         }
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new("请先手动关闭这些程序，然后点「我已关闭，继续」。").color(t.text));
                         ui.label(egui::RichText::new("强制关闭可能导致程序数据丢失，仅作为备用手段，默认不启用。").color(t.muted));
                         let mut fc = *force_close;
-                        ui.checkbox(&mut fc, "强制关闭以上进程后继续（不推荐）");
+                        if !occupants.is_empty() {
+                            ui.checkbox(&mut fc, "强制关闭以上进程后继续（不推荐）");
+                        }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             if ui.button("取消").clicked() { close = true }
@@ -781,21 +808,11 @@ impl App {
                                 self.dialog = Some(Dialog::ConfirmMigrate {
                                     source: source.clone(), target: target.clone(), risk: risk.clone(),
                                     acknowledged: false, force_close: fc, occupants: occupants.clone(),
+                                    warning: warning.clone(),
                                 });
                             }
                             if ui.button("重新检测").clicked() {
-                                let occ = processes::find_occupants(source);
-                                if occ.is_empty() {
-                                    self.dialog = Some(Dialog::ConfirmMigrate {
-                                        source: source.clone(), target: target.clone(), risk: risk.clone(),
-                                        acknowledged: false, force_close: false, occupants: Vec::new(),
-                                    });
-                                } else {
-                                    self.dialog = Some(Dialog::Occupied {
-                                        source: source.clone(), target: target.clone(), risk: risk.clone(),
-                                        occupants: occ, force_close: fc,
-                                    });
-                                }
+                                self.show_occupancy_dialog(source.clone(), target.clone(), risk.clone(), fc);
                             }
                         });
                     }

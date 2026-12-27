@@ -15,11 +15,11 @@
 - 版本号改动必须全量同步到所有出现位置（见第四部分），不能只改一处。
 - 改功能后同步更新 `README.md`；不要无故新增依赖。
 - **新应用/新项目一律建在 E 盘**：`E:\<项目名>`，不要建在 C 盘、桌面、文档或其它目录。
-- **临时文件一律放 E 盘项目目录内**：临时脚本、验证产物、截图、日志、缓存等放 `E:\<项目名>\.workbuddy\` 等 E 盘项目目录下；不要放 `%TEMP%`、C 盘或桌面，也不放其它可能被清理的位置。
+- **临时文件统一放 `E:\WorkBuddy\.workbuddy\scratch\<项目名>\`**：临时脚本、验证产物、截图、缓存、构建日志、项目工作日志（memory）等一律放这里，按项目名分子目录；**不要放各项目目录下的 `.workbuddy`**，也不要放 `%TEMP%`、C 盘或桌面。注意 `E:\WorkBuddy\.workbuddy\` 同时是 WorkBuddy 应用自身数据目录，只使用其中 `scratch\<项目名>\` 子目录，不要触碰其它文件。
 - 踩过的坑、验证过的命令、新约定必须写回本文件，避免重复排查。
 - 不主动启动本地服务器/预览服务，用户明确要求时才启动。
 - 构建长时间无进展（日志不更新且编译进程 CPU 为 0）视为挂起：终止并重启，不要干等。
-- **每次编译/构建/测试都把完整输出（stdout+stderr）保存到本地日志**：日志放项目目录内 `.workbuddy\build.log`（遵守临时文件放 E 盘项目目录内规则），用 tee 同步打印+落盘，每次覆盖只保留最近一次。Bash：`(命令) 2>&1 | tee E:/<项目名>/.workbuddy/build.log`；PowerShell：`(命令) 2>&1 | Tee-Object -FilePath <日志路径>`。编译失败后直接读该日志定位 error 行，不要只盯终端最后几行；这条对所有项目、所有编译命令生效。
+- **每次编译/构建/测试都把完整输出（stdout+stderr）保存到本地日志**：日志放统一临时区 `E:\WorkBuddy\.workbuddy\scratch\<项目名>\build.log`（遵守上面临时文件规则），用 tee 同步打印+落盘，每次覆盖只保留最近一次。Bash：`(命令) 2>&1 | tee E:/WorkBuddy/.workbuddy/scratch/<项目名>/build.log`；PowerShell：`(命令) 2>&1 | Tee-Object -FilePath E:\WorkBuddy\.workbuddy\scratch\<项目名>\build.log`。编译失败后直接读该日志定位 error 行，不要只盯终端最后几行；这条对所有项目、所有编译命令生效。
 
 ## 二、编译环境（已实测，直接复用，不要重新查找）
 
@@ -68,6 +68,7 @@ cargo build --offline --release
   - 读取/删除 Junction 用 0 访问权限打开并共享 `FILE_SHARE_DELETE`；链接被占用时也不要用 `GENERIC_READ` 打开。
   - 管理页排序：有效链接（绿色，目标存在）始终排在异常项（红色）之前；同色按路径排序。
   - 构建时 MSVC 的 `link.exe` 必须在 PATH 首位并正确设置 `LIB`，否则误用 Git 的 link 或找不到 `opengl32.lib`。
+  - Restart Manager 不能把目录作为注册资源：本机 `RmRegisterResources` 传目录虽返回 0，但 `RmGetList` 返回 `ERROR_ACCESS_DENIED=5`；必须注册具体文件路径，且所有返回码（含首次 `RmGetList` 的 `234=ERROR_MORE_DATA`）都要显式检查，绝不能把查询失败当成「无占用」。全量注册大目录（6000+ 文件）极慢，正确做法是先 `CreateFileW(DELETE)` 探测锁定文件，再只把这几个文件交给 Restart Manager 反查进程。`migrate.rs` 清理源失败时也附带锁定文件清单，避免只报 `os error 5`。
 - **发布文件命名约定**：本地 `dist\dirlink.exe`、`dist\SHA256.txt`、`dist\release-body.md` 文件名**不加版本号**；只在 GitHub Release 上传资产时使用带版本号的资产名 `dirlink-vX.Y.Z.exe`（`SHA256.txt` 内容里的文件名也写上传后的带版本名）。
 
 ## 六、Rust Windows 桌面应用默认技术栈（流光 TV 已验证，直接沿用）
@@ -78,5 +79,5 @@ cargo build --offline --release
 - **图标 + 版本资源**：`build.rs` 调用 Windows SDK 的 `rc.exe` 把 `resources/*.rc` 编译成 `.res` 交给链接器（图标 + VERSIONINFO）；找不到 `rc.exe` 仅告警不中断。改 `.rc` 后删除旧 `.res` 强制重新生成。
 - **依赖最小化**：配置用 `serde` / `serde_json` / `toml`，时间用 `chrono`，图片用 `image`（只开需要的 features）。
 - **视频播放（可选）**：外置 mpv 进程 + 命名管道 IPC + `--wid` 子窗口嵌入；IPC 命令必须非阻塞发送；mpv 子窗口是独立 HWND 会盖住 egui 纹理，打开弹窗时要隐藏子窗口、关闭后恢复。
-- **持久化数据**：配置/缓存放 `%LOCALAPPDATA%\<AppName>\`，或用项目目录内文件；临时验证截图/脚本放 `E:\<项目名>\.workbuddy\`。
+- **持久化数据**：配置/缓存放 `%LOCALAPPDATA%\<AppName>\`，或用项目目录内文件；临时验证截图/脚本放 `E:\WorkBuddy\.workbuddy\scratch\<项目名>\`。
 - 发布产物：release exe + `.rc` 内嵌版本信息 + README + GitHub Release 资产（exe、SHA256.txt）。
